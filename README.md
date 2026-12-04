@@ -2,8 +2,10 @@
 
 This repository contains two independent analytical workflows:
 
-1. `Sequencing Metrics Pipeline`: quantifies coverage breadth, coverage uniformity, read-depth structure, chromosome-scale coverage variation, and allele-fraction distributions from alignment data.
-2. `Cross-Test Somatic Benchmark Pipeline`: evaluates a somatic call set defined relative to a bulk sample from the same tissue against a second unique-mutation call set defined relative to another tissue or cell-line comparator, using matched germline inputs and a pseudo-false-positive reference.
+| Workflow | Input under evaluation | Main outputs |
+| --- | --- | --- |
+| [1. Sequencing Metrics](#pipeline-1-sequencing-metrics) | Sequencing alignments | Coverage, depth, and allele-fraction summaries |
+| [2. Cross-Test Somatic Benchmark](#pipeline-2-cross-test-somatic-benchmark) | One cross-test call set per sample | Pseudo-TP, pseudo-FP, cross-test call densities, and a germline-derived mixture summary |
 
 # Environment Requirements
 
@@ -43,6 +45,7 @@ Required software:
 
 - `bcftools`
 - `Rscript`
+- R package `ggplot2`
 
 # Repository Layout
 
@@ -136,40 +139,25 @@ Plots are written to `sequencing_metrics_results/plots/`, including:
 
 # Pipeline 2: Cross-Test Somatic Benchmark
 
-## Biological and Analytical Scope
+## What Is Benchmarked
 
-This workflow is designed for settings in which the primary somatic mutation call set is defined as mutations that are unique relative to a bulk sample from the same tissue. The benchmark then evaluates that primary unique-mutation set against a second unique-mutation set generated using a different bulk tissue or cell-line comparator. Germline call sets from the sample and from the comparison tissue or cell line are used to establish the expected variant background, and a broad germline-mark reference is used to define a pseudo-false-positive background. The aim is to obtain interpretable pseudo-true-positive rates, pseudo-false-positive rates, mixture summaries, and burden estimates under this cross-comparison design.
+Pipeline 2 evaluates one VCF of externally generated cross-test calls per sample. To produce that VCF, run your somatic caller on the primary sample using the designated alternative tissue or cell line as the normal comparator. Pipeline 2 starts from the resulting VCF and compares its calls to germline reference sets.
 
-## Required Inputs
+## Inputs
 
-All VCF inputs must be compressed and indexed.
+Use sorted, bgzip-compressed VCFs on the same reference assembly with consistent contig names. Supply the intended germline variant records in the reference VCFs and include genotype fields in the sample and comparator germline VCFs for the mixture calculation.
 
-- `--sample SAMPLE`: sample identifier used in output filenames
-- `--callable 2500000000`: number of callable bases used as the denominator for rate calculations
-- `--somatic somatic.vcf.gz`: primary somatic call set under evaluation. In a standard somatic-calling workflow for this analysis, this file should contain mutations that are unique relative to a bulk sample from the same tissue as the primary sample.
-- `--cross cross_test_somatic.vcf.gz`: comparison somatic call set. In this workflow, this file should contain mutations that are unique relative to a bulk sample from another tissue or from a comparison cell line. Use of a well-characterized cell line as the comparison tissue or comparator source is strongly recommended.
-- `--germS germline_sample.vcf.gz`: germline call set associated with the primary sample
-- `--germT germline_test.vcf.gz`: germline call set associated with the comparison tissue or comparison cell line
-- `--fpref pseudo_fp_reference.vcf.gz`: reference VCF that includes as comprehensively as possible the germline mutation marks that may be present in the sample. This file is used to define a pseudo-false-positive background set.
-- `--out results`: output directory
+| Required argument | Meaning |
+| --- | --- |
+| `--sample` | Sample ID used in output filenames |
+| `--callable` | Number of callable bases corresponding to the cross-test call set |
+| `--cross` | VCF of cross-test calls for the primary sample versus the designated comparator |
+| `--germS` | Germline variants of the primary sample |
+| `--germT` | Germline variants of the comparator used to generate `--cross` |
+| `--fpref` | Inclusive background of germline alleles that could be present in the primary sample |
+| `--out` | Output directory |
 
-Optional inputs:
-
-- `--filter PASS`: retain only records with the specified FILTER value
-- `--ref reference.fa`: reference FASTA used by `bcftools norm`
-- `--reflen 3137300923`: total reference length used in burden scaling
-
-Important note on defaults and example values:
-
-- The example value `2500000000` for `--callable` is not a recommended universal default. Users should calculate callable bases for their own data.
-- The default `--reflen 3137300923` is a convenience value and should be replaced when the relevant reference length differs.
-
-Practical guidance on file construction:
-
-- The scientific meaning of this benchmark depends on how the input VCFs were generated.
-- The `--somatic` and `--cross` inputs should be produced with comparable calling and filtering logic so that differences reflect biology and comparator choice rather than pipeline asymmetry.
-- The comparison input used for `--cross` should preferably be based on a well-characterized cell line or other well-controlled comparator, because poorly characterized comparison material can weaken the interpretability of pseudo-true-positive and pseudo-false-positive estimates.
-- The `--fpref` input should be intentionally inclusive with respect to possible germline marks; an incomplete file will reduce its usefulness as a pseudo-false-positive background reference.
+Optional arguments include `--filter PASS`, which restricts only the cross-test VCF by FILTER, and `--ref`, which supplies a reference FASTA for left alignment. `--reflen` sets the reference length for the mixture calculation. Its default is `3137300923`. Supply the length appropriate for your analysis.
 
 ## Running the Workflow
 
@@ -177,34 +165,40 @@ Practical guidance on file construction:
 bash run_sm.sh \
   --sample SAMPLE \
   --callable 2500000000 \
-  --somatic somatic.vcf.gz \
   --cross cross_test_somatic.vcf.gz \
   --germS germline_sample.vcf.gz \
   --germT germline_test.vcf.gz \
   --fpref pseudo_fp_reference.vcf.gz \
-  --out results
+  --out results \
+  --filter PASS \
+  --ref reference.fa
 ```
+
+Replace the example callable-base count with the count for your cross-test run. Use a fresh output directory when rerunning an older analysis so results from different definitions stay separate.
+
+## Benchmark Definitions
+
+The pipeline splits multiallelic records and matches by chromosome, position, REF, and ALT. Supply `--ref` to left-align equivalent indel representations before matching. Counts are computed separately for SNVs and indels.
+
+| Metric | Calculation |
+| --- | --- |
+| Total cross-test calls | Records in the processed `--cross` call set |
+| Pseudo-TP | Cross-test calls matching alleles in `--germS` that are absent from `--germT` |
+| Pseudo-FP | Cross-test calls whose alleles are absent from `--fpref` |
+| Call density | The corresponding count divided by `--callable` |
+
+Pseudo-TP and pseudo-FP are separate reference-based proxies. If `--fpref` omits a pseudo-TP allele, a call can contribute to both counts. An incomplete germline background can inflate pseudo-FP density. The plotted densities use callable bases as the denominator.
 
 ## Outputs
 
-Tables:
+| Output | Contents |
+| --- | --- |
+| `tables/<sample>.x.tsv` | Callable bases and total, pseudo-TP, and pseudo-FP counts |
+| `tables/<sample>.snv_xy.tsv`, `tables/<sample>.ind_xy.tsv` | Pseudo-FP and pseudo-TP densities used in the corresponding plots |
+| `tables/<sample>.cross_call_density.tsv` | Observed total cross-test SNV and indel densities |
+| `tables/<sample>.m.tsv`, `tables/<sample>.mix.tsv` | Germline counts and derived mixture summary. The adjusted estimate is missing when the denominator, the count of heterozygous SNV alleles unique to the primary sample relative to the comparator's heterozygous SNV set, is zero. |
 
-- `<sample>.x.tsv`: primary benchmark summary table for the unique-mutation comparison
-- `<sample>.m.tsv`: germline-derived mixture summary table
-- `<sample>.snv_xy.tsv`: SNV pseudo-false-positive versus pseudo-true-positive coordinates under the cross-comparison design
-- `<sample>.ind_xy.tsv`: indel pseudo-false-positive versus pseudo-true-positive coordinates under the cross-comparison design
-- `<sample>.mix.tsv`: mixture summary metrics
-- `<sample>.burden.tsv`: corrected somatic burden estimates
-
-Plots:
-
-- `<sample>.snv_tp_vs_fp.pdf`
-- `<sample>.ind_tp_vs_fp.pdf`
-- `<sample>.mix_inferred.pdf`
-- `<sample>.burden_snv.pdf`
-- `<sample>.burden_ind.pdf`
-
-Temporary `bcftools isec` files are written to `results/tmp/`.
+The `plots/` directory contains the SNV and indel pseudo-TP versus pseudo-FP plots, observed cross-test density plots, and the mixture plot. Normalized VCFs and intermediate comparisons are written to `vcf/` and `tmp/`.
 
 # License
 
