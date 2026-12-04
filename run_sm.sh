@@ -126,12 +126,19 @@ vsplt() {
 }
 
 cnt_vcf_records() {
-  local f="$1"
-  if [[ -f "$f" ]]; then
-    bcftools view -H "$f" | wc -l | awk '{print $1}'
-  else
-    echo 0
-  fi
+  bcftools view -H "$1" | awk 'END { print NR + 0 }'
+}
+
+select_records() {
+  local calls="$1" reference="$2" mode="$3" output="$4"
+  local keys="$output.reference.tsv"
+  bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' "$reference" > "$keys" || return
+  # Use allele membership so repeated call records receive the same classification.
+  bcftools view -Ov "$calls" | awk -F '\t' -v mode="$mode" '
+    FILENAME == ARGV[1] { alleles[$1, $2, $3, $4] = 1; next }
+    /^#/ { print; next }
+    (($1, $2, $4, $5) in alleles) == (mode == "present") { print }
+  ' "$keys" - > "$output"
 }
 
 vnorm "$cross" "$out/vcf/$sample.cross.vcf.gz" "$flt"
@@ -142,42 +149,27 @@ vnorm "$fpref" "$out/vcf/$sample.fpref.vcf.gz"
 vsplt "$out/vcf/$sample.cross.vcf.gz" "$out/vcf/$sample.cross.snv.vcf.gz" "$out/vcf/$sample.cross.ind.vcf.gz"
 vsplt "$out/vcf/$sample.fpref.vcf.gz" "$out/vcf/$sample.fpref.snv.vcf.gz" "$out/vcf/$sample.fpref.ind.vcf.gz"
 
-d="$out/tmp/isec_guniq"
-rm -rf "$d"
-mkdir -p "$d"
-bcftools isec -c none -p "$d" -n=1 -w1 "$out/vcf/$sample.gS.vcf.gz" "$out/vcf/$sample.gT.vcf.gz" >/dev/null
-
-bcftools view -Oz -o "$out/vcf/$sample.guniq.vcf.gz" "$d/0000.vcf"
+select_records "$out/vcf/$sample.gS.vcf.gz" "$out/vcf/$sample.gT.vcf.gz" absent "$out/tmp/$sample.guniq.vcf"
+bcftools view -Oz -o "$out/vcf/$sample.guniq.vcf.gz" "$out/tmp/$sample.guniq.vcf"
 bcftools index -t "$out/vcf/$sample.guniq.vcf.gz"
 
 vsplt "$out/vcf/$sample.guniq.vcf.gz" "$out/vcf/$sample.guniq.snv.vcf.gz" "$out/vcf/$sample.guniq.ind.vcf.gz"
 
-cnt_tp() {
-  local a="$1" b="$2" tag="$3"
-  local dd="$out/tmp/isec_tp_$tag"
-  rm -rf "$dd"
-  mkdir -p "$dd"
-  bcftools isec -c none -p "$dd" -n=2 "$a" "$b" >/dev/null
-  cnt_vcf_records "$dd/0002.vcf"
+count_cross_records() {
+  local kind="$1" reference="$2" mode="$3" metric="$4"
+  local selected="$out/tmp/$sample.$kind.$metric.vcf"
+  select_records "$out/vcf/$sample.cross.$kind.vcf.gz" "$out/vcf/$sample.$reference.$kind.vcf.gz" "$mode" "$selected" || return
+  cnt_vcf_records "$selected"
 }
 
-cnt_fp() {
-  local a="$1" b="$2" tag="$3"
-  local dd="$out/tmp/isec_fp_$tag"
-  rm -rf "$dd"
-  mkdir -p "$dd"
-  bcftools isec -c none -p "$dd" -n=1 -w1 "$a" "$b" >/dev/null
-  cnt_vcf_records "$dd/0000.vcf"
-}
+ct_snv_tp=$(count_cross_records snv guniq present tp)
+ct_ind_tp=$(count_cross_records ind guniq present tp)
 
-ct_snv_tp=$(cnt_tp "$out/vcf/$sample.cross.snv.vcf.gz" "$out/vcf/$sample.guniq.snv.vcf.gz" "snv")
-ct_ind_tp=$(cnt_tp "$out/vcf/$sample.cross.ind.vcf.gz" "$out/vcf/$sample.guniq.ind.vcf.gz" "ind")
+ct_snv_fp=$(count_cross_records snv fpref absent fp)
+ct_ind_fp=$(count_cross_records ind fpref absent fp)
 
-ct_snv_fp=$(cnt_fp "$out/vcf/$sample.cross.snv.vcf.gz" "$out/vcf/$sample.fpref.snv.vcf.gz" "snv")
-ct_ind_fp=$(cnt_fp "$out/vcf/$sample.cross.ind.vcf.gz" "$out/vcf/$sample.fpref.ind.vcf.gz" "ind")
-
-ct_snv_tot=$(bcftools view -H "$out/vcf/$sample.cross.snv.vcf.gz" | wc -l | awk '{print $1}')
-ct_ind_tot=$(bcftools view -H "$out/vcf/$sample.cross.ind.vcf.gz" | wc -l | awk '{print $1}')
+ct_snv_tot=$(cnt_vcf_records "$out/vcf/$sample.cross.snv.vcf.gz")
+ct_ind_tot=$(cnt_vcf_records "$out/vcf/$sample.cross.ind.vcf.gz")
 
 xT="$out/tables/$sample.x.tsv"
 

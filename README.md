@@ -42,7 +42,7 @@ Replace the example callable-base count with the count for your cross-test run. 
 
 ## Benchmark Definitions
 
-The pipeline splits multiallelic records and matches exact alleles by chromosome, position, REF, and ALT. SNVs and indels are counted separately.
+The pipeline splits multiallelic records and matches exact alleles by chromosome, position, REF, and ALT. SNVs and indels are counted separately. Each cross-test record contributes independently, including repeated records for the same allele. Reference alleles are used as membership sets.
 
 | Metric | Calculation |
 | --- | --- |
