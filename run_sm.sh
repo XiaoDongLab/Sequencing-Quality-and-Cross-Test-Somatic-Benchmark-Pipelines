@@ -2,23 +2,22 @@
 set -euo pipefail
 
 usage() {
-cat <<EOF2
+cat <<'EOF2'
 
-Single-sample cross-test somatic pipeline
+Single-sample cross-test somatic benchmark
 
 Required:
   --sample      Sample ID
   --callable    Callable bases
   --cross       Cross-test calls for the primary sample versus the comparator
-  --germS       Germline VCF (sample)
-  --germT       Germline VCF (test)
+  --germS       Primary-sample germline VCF
+  --germT       Comparator germline VCF
   --fpref       Germline background VCF (cross calls absent here count as pseudo-FP)
   --out         Output directory
 
 Optional:
   --filter      FILTER selection for --cross only, e.g. PASS
   --ref         Reference FASTA for left-alignment
-  --reflen      Reference genome length for mixture scaling [default: 3137300923]
   -h, --help    Show this message
 
 Example:
@@ -34,9 +33,8 @@ Example:
     --ref reference.fa
 
 Note:
-  The example values for --callable and --reflen are placeholders.
-  Users should replace them with study-specific callable-base counts and
-  reference lengths.
+  Replace the example --callable value with the callable-base count
+  for the cross-test call set.
 
 EOF2
 }
@@ -50,7 +48,6 @@ fpref=""
 out=""
 flt=""
 ref=""
-refLen="3137300923"
 
 if [[ $# -eq 0 ]]; then usage; exit 1; fi
 
@@ -65,7 +62,6 @@ while [[ $# -gt 0 ]]; do
     --out)      out="$2"; shift 2 ;;
     --filter)   flt="$2"; shift 2 ;;
     --ref)      ref="$2"; shift 2 ;;
-    --reflen)   refLen="$2"; shift 2 ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "Unknown parameter: $1"; usage; exit 1 ;;
   esac
@@ -86,8 +82,8 @@ if [[ "$missing" -eq 1 ]]; then
   exit 1
 fi
 
-if [[ ! "$callable" =~ ^[1-9][0-9]*$ || ! "$refLen" =~ ^[1-9][0-9]*$ ]]; then
-  echo "--callable and --reflen must be positive integers." >&2
+if [[ ! "$callable" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--callable must be a positive integer." >&2
   exit 1
 fi
 
@@ -146,12 +142,6 @@ vnorm "$fpref" "$out/vcf/$sample.fpref.vcf.gz"
 vsplt "$out/vcf/$sample.cross.vcf.gz" "$out/vcf/$sample.cross.snv.vcf.gz" "$out/vcf/$sample.cross.ind.vcf.gz"
 vsplt "$out/vcf/$sample.fpref.vcf.gz" "$out/vcf/$sample.fpref.snv.vcf.gz" "$out/vcf/$sample.fpref.ind.vcf.gz"
 
-bcftools view -g het -v snps -Oz -o "$out/vcf/$sample.gS.hetSNV.vcf.gz" "$out/vcf/$sample.gS.vcf.gz"
-bcftools index -t "$out/vcf/$sample.gS.hetSNV.vcf.gz"
-
-bcftools view -g het -v snps -Oz -o "$out/vcf/$sample.gT.hetSNV.vcf.gz" "$out/vcf/$sample.gT.vcf.gz"
-bcftools index -t "$out/vcf/$sample.gT.hetSNV.vcf.gz"
-
 d="$out/tmp/isec_guniq"
 rm -rf "$d"
 mkdir -p "$d"
@@ -161,18 +151,6 @@ bcftools view -Oz -o "$out/vcf/$sample.guniq.vcf.gz" "$d/0000.vcf"
 bcftools index -t "$out/vcf/$sample.guniq.vcf.gz"
 
 vsplt "$out/vcf/$sample.guniq.vcf.gz" "$out/vcf/$sample.guniq.snv.vcf.gz" "$out/vcf/$sample.guniq.ind.vcf.gz"
-
-cnt_uniq() {
-  local a="$1" b="$2" tag="$3"
-  local dd="$out/tmp/isec_$tag"
-  rm -rf "$dd"
-  mkdir -p "$dd"
-  bcftools isec -c none -p "$dd" -n=1 -w1 "$a" "$b" >/dev/null
-  cnt_vcf_records "$dd/0000.vcf"
-}
-
-pureS=$(cnt_uniq "$out/vcf/$sample.gS.hetSNV.vcf.gz" "$out/vcf/$sample.gT.hetSNV.vcf.gz" "pureS")
-pureT=$(cnt_uniq "$out/vcf/$sample.gT.hetSNV.vcf.gz" "$out/vcf/$sample.gS.hetSNV.vcf.gz" "pureT")
 
 cnt_tp() {
   local a="$1" b="$2" tag="$3"
@@ -201,21 +179,13 @@ ct_ind_fp=$(cnt_fp "$out/vcf/$sample.cross.ind.vcf.gz" "$out/vcf/$sample.fpref.i
 ct_snv_tot=$(bcftools view -H "$out/vcf/$sample.cross.snv.vcf.gz" | wc -l | awk '{print $1}')
 ct_ind_tot=$(bcftools view -H "$out/vcf/$sample.cross.ind.vcf.gz" | wc -l | awk '{print $1}')
 
-gHetSNV=$(bcftools view -g het -v snps -H "$out/vcf/$sample.gS.vcf.gz" | wc -l | awk '{print $1}')
-
 xT="$out/tables/$sample.x.tsv"
-mT="$out/tables/$sample.m.tsv"
 
 {
   echo -e "id\tcb\tct_snv_tot\tct_snv_tp\tct_snv_fp\tct_ind_tot\tct_ind_tp\tct_ind_fp"
   echo -e "$sample\t$callable\t$ct_snv_tot\t$ct_snv_tp\t$ct_snv_fp\t$ct_ind_tot\t$ct_ind_tp\t$ct_ind_fp"
 } > "$xT"
 
-{
-  echo -e "id\tcb\trefLen\tgHetSNV\tpureS\tpureT"
-  echo -e "$sample\t$callable\t$refLen\t$gHetSNV\t$pureS\t$pureT"
-} > "$mT"
-
-Rscript "$plot_script" "$xT" "$mT" "$out"
+Rscript "$plot_script" "$xT" "$out"
 
 echo "OK"
